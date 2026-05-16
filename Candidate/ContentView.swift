@@ -6,15 +6,23 @@ extension Notification.Name {
 }
 
 // Delegate UITabBarController : détecte le re-tap sur l'onglet déjà sélectionné.
-// SwiftUI TabView ne le gère pas nativement — seul UIKit le fait via shouldSelect.
+// Sauvegarde le delegate original de SwiftUI et lui forwarde tous les appels
+// pour ne pas casser le binding `selection` du TabView.
 private class TabDelegate: NSObject, UITabBarControllerDelegate {
+    weak var originalDelegate: UITabBarControllerDelegate?
+
     func tabBarController(_ tabBarController: UITabBarController,
                           shouldSelect viewController: UIViewController) -> Bool {
         let newIndex = tabBarController.viewControllers?.firstIndex(of: viewController) ?? -1
         if newIndex == tabBarController.selectedIndex && newIndex == 0 {
             NotificationCenter.default.post(name: .browserGoHome, object: nil)
         }
-        return true
+        return originalDelegate?.tabBarController?(tabBarController, shouldSelect: viewController) ?? true
+    }
+
+    func tabBarController(_ tabBarController: UITabBarController,
+                          didSelect viewController: UIViewController) {
+        originalDelegate?.tabBarController?(tabBarController, didSelect: viewController)
     }
 }
 
@@ -30,6 +38,7 @@ private struct TabDelegateInstaller: UIViewRepresentable {
             var responder: UIResponder? = view
             while let next = responder?.next {
                 if let tbc = next as? UITabBarController {
+                    tabDelegate.originalDelegate = tbc.delegate
                     tbc.delegate = delegate
                     break
                 }
