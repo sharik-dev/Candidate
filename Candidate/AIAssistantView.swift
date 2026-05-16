@@ -2,30 +2,27 @@ import SwiftUI
 
 struct AIAssistantView: View {
     @EnvironmentObject var profile: UserProfile
+    @StateObject private var llm = LocalLLM.shared
+
     @State private var selectedCategory: SuggestionCategory = .bio
+    @State private var selectedModel: LocalLLM.AvailableModel = .qwen05b
     @State private var generatedText = ""
-    @State private var isGenerating = false
     @State private var showCopiedToast = false
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if !profile.isComplete {
-                    incompleteProfileBanner
-                }
-
                 categoryPicker
-
                 Divider()
-
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        modelSection
                         if !profile.fullName.isEmpty || !profile.jobTitle.isEmpty {
                             profileSummaryCard
                         }
-
-                        generateButton
-
+                        if llm.state.isReady {
+                            generateButton
+                        }
                         if !generatedText.isEmpty {
                             resultCard
                         }
@@ -38,8 +35,7 @@ struct AIAssistantView: View {
                 if showCopiedToast {
                     Text("Copié !")
                         .font(.subheadline.bold())
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 10)
+                        .padding(.horizontal, 20).padding(.vertical, 10)
                         .background(.ultraThinMaterial, in: Capsule())
                         .padding(.bottom, 20)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -48,55 +44,136 @@ struct AIAssistantView: View {
         }
     }
 
-    private var incompleteProfileBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-            Text("Complétez votre profil pour de meilleures suggestions")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color.orange.opacity(0.1))
-    }
+    // MARK: - Category picker
 
     private var categoryPicker: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(SuggestionCategory.allCases) { category in
+                ForEach(SuggestionCategory.allCases) { cat in
                     Button {
-                        selectedCategory = category
+                        selectedCategory = cat
                         generatedText = ""
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: category.icon)
-                            Text(category.rawValue)
-                                .font(.subheadline.weight(.medium))
+                            Image(systemName: cat.icon)
+                            Text(cat.rawValue).font(.subheadline.weight(.medium))
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(selectedCategory == category ? Color.blue : Color(.systemGray6))
-                        .foregroundStyle(selectedCategory == category ? .white : .primary)
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(selectedCategory == cat ? Color.blue : Color(.systemGray6))
+                        .foregroundStyle(selectedCategory == cat ? .white : .primary)
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal)
-            .padding(.vertical, 10)
+            .padding(.horizontal).padding(.vertical, 10)
         }
     }
+
+    // MARK: - Model section
+
+    private var modelSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Status chip
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 8, height: 8)
+                Text(llm.state.label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(statusColor)
+            }
+
+            if case .downloading = llm.state {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: llm.downloadProgress)
+                        .tint(.blue)
+                    Text("\(Int(llm.downloadProgress * 100))% téléchargé")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if llm.state == .idle || llm.state == .ready {
+                // Model picker
+                Menu {
+                    ForEach(LocalLLM.AvailableModel.allCases) { model in
+                        Button {
+                            selectedModel = model
+                            generatedText = ""
+                        } label: {
+                            Label(model.displayName,
+                                  systemImage: selectedModel == model ? "checkmark" : "")
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: "cpu").foregroundStyle(.blue)
+                        Text(selectedModel.shortName).font(.subheadline.weight(.medium))
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(Color(.systemGray6))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .foregroundStyle(.primary)
+
+                // Load button
+                Button {
+                    Task { await llm.load(selectedModel) }
+                } label: {
+                    Label(
+                        llm.state.isReady ? "Changer de modèle" : "Charger le modèle",
+                        systemImage: llm.state.isReady ? "arrow.triangle.2.circlepath" : "arrow.down.circle"
+                    )
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(Color.blue.opacity(0.1))
+                    .foregroundStyle(.blue)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+
+            if case .error = llm.state {
+                Button {
+                    Task { await llm.load(selectedModel) }
+                } label: {
+                    Label("Réessayer", systemImage: "arrow.clockwise")
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.red.opacity(0.08))
+                        .foregroundStyle(.red)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        }
+        .padding(14)
+        .background(Color(.systemGray6))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var statusColor: Color {
+        switch llm.state {
+        case .idle:         return .secondary
+        case .downloading, .loading: return .orange
+        case .ready:        return .green
+        case .generating:   return .blue
+        case .error:        return .red
+        }
+    }
+
+    // MARK: - Profile summary
 
     private var profileSummaryCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Basé sur votre profil", systemImage: "person.crop.circle")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
             Text(profileSummary)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
@@ -104,26 +181,28 @@ struct AIAssistantView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
+    // MARK: - Generate button
+
     private var generateButton: some View {
         Button(action: generate) {
             HStack {
-                if isGenerating {
+                if llm.state == .generating {
                     ProgressView().tint(.white)
                 } else {
                     Image(systemName: "sparkles")
                 }
-                Text(isGenerating ? "Génération en cours..." : "Générer avec l'IA")
+                Text(llm.state == .generating ? "Génération..." : "Générer")
                     .font(.headline)
             }
-            .frame(maxWidth: .infinity)
-            .padding()
-            .background(isGenerating ? Color.blue.opacity(0.6) : Color.blue)
+            .frame(maxWidth: .infinity).padding()
+            .background(llm.state == .generating ? Color.blue.opacity(0.6) : Color.blue)
             .foregroundStyle(.white)
             .clipShape(RoundedRectangle(cornerRadius: 12))
         }
-        .disabled(isGenerating)
-        .animation(.easeInOut(duration: 0.2), value: isGenerating)
+        .disabled(llm.state == .generating)
     }
+
+    // MARK: - Result card
 
     private var resultCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -133,8 +212,7 @@ struct AIAssistantView: View {
                 Spacer()
                 Button(action: copyToClipboard) {
                     Label("Copier", systemImage: "doc.on.doc")
-                        .font(.subheadline)
-                        .foregroundStyle(.blue)
+                        .font(.subheadline).foregroundStyle(.blue)
                 }
             }
 
@@ -150,8 +228,7 @@ struct AIAssistantView: View {
                 Button(action: applyToProfile) {
                     Label("Appliquer au profil", systemImage: "arrow.down.circle.fill")
                         .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
                         .background(Color.green.opacity(0.12))
                         .foregroundStyle(.green)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -160,23 +237,50 @@ struct AIAssistantView: View {
         }
     }
 
+    // MARK: - Helpers
+
     private var profileSummary: String {
-        var parts: [String] = []
-        if !profile.fullName.isEmpty { parts.append(profile.fullName) }
-        if !profile.jobTitle.isEmpty { parts.append(profile.jobTitle) }
-        if !profile.yearsExperience.isEmpty { parts.append("\(profile.yearsExperience) ans d'exp.") }
-        if !profile.city.isEmpty { parts.append(profile.city) }
-        return parts.joined(separator: " · ")
+        [[profile.fullName, profile.jobTitle,
+          profile.yearsExperience.isEmpty ? nil : "\(profile.yearsExperience) ans",
+          profile.city]
+            .compactMap { $0.flatMap { $0.isEmpty ? nil : $0 } }]
+            .flatMap { $0 }.joined(separator: " · ")
     }
 
     private func generate() {
-        isGenerating = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = AIEngine.shared.generate(for: selectedCategory, profile: profile)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                generatedText = result
-                isGenerating = false
+        generatedText = ""
+        let system = "Tu es un assistant expert en recrutement. Réponds toujours en français, de façon professionnelle et concise."
+        let user = buildUserPrompt()
+
+        Task {
+            do {
+                try await llm.generate(system: system, user: user) { @MainActor text in
+                    generatedText = text
+                }
+            } catch {
+                generatedText = AIEngine.shared.generate(for: selectedCategory, profile: profile)
             }
+        }
+    }
+
+    private func buildUserPrompt() -> String {
+        var ctx = ""
+        if !profile.fullName.isEmpty        { ctx += "Nom : \(profile.fullName). " }
+        if !profile.jobTitle.isEmpty        { ctx += "Poste : \(profile.jobTitle). " }
+        if !profile.yearsExperience.isEmpty { ctx += "Expérience : \(profile.yearsExperience) ans. " }
+        if !profile.education.isEmpty       { ctx += "Formation : \(profile.education). " }
+        if !profile.skills.isEmpty          { ctx += "Compétences : \(profile.skills). " }
+        if !profile.city.isEmpty            { ctx += "Ville : \(profile.city). " }
+
+        switch selectedCategory {
+        case .bio:
+            return "\(ctx)Rédige une présentation professionnelle concise (3-4 phrases)."
+        case .skills:
+            return "\(ctx)Liste 8 à 10 compétences clés, une par ligne avec • devant."
+        case .coverLetter:
+            return "\(ctx)Rédige une lettre de motivation complète (date, formule d'appel, 3 paragraphes, formule de politesse)."
+        case .emailApply:
+            return "\(ctx)Rédige un email de candidature court avec objet, corps et signature."
         }
     }
 
@@ -190,17 +294,16 @@ struct AIAssistantView: View {
 
     private func applyToProfile() {
         switch selectedCategory {
-        case .bio: profile.bio = generatedText
+        case .bio:    profile.bio = generatedText
         case .skills: profile.skills = generatedText
             .split(separator: "\n")
             .map { $0.trimmingCharacters(in: .init(charactersIn: "• ")) }
-            .joined(separator: ", ")
+            .filter { !$0.isEmpty }.joined(separator: ", ")
         default: break
         }
     }
 }
 
 #Preview {
-    AIAssistantView()
-        .environmentObject(UserProfile())
+    AIAssistantView().environmentObject(UserProfile())
 }
